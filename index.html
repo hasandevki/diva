@@ -244,9 +244,37 @@
   @media (min-width:640px){
     .praise-grid{ grid-template-columns:1fr 1fr; }
   }
+  #enterOverlay{
+    position:fixed; inset:0; z-index:100;
+    background:var(--black);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:22px;
+    transition:opacity 0.7s ease;
+  }
+  #enterOverlay.hide{ opacity:0; pointer-events:none; }
+  #enterOverlay .eyebrow{ animation:none; opacity:0.85; }
+  #enterBtn{
+    background:none;
+    border:1px solid rgba(212,175,55,0.6);
+    color:var(--gold-soft);
+    font-family:'Cinzel', serif;
+    font-size:0.78rem;
+    letter-spacing:0.3em;
+    text-transform:uppercase;
+    padding:16px 36px;
+    border-radius:34px;
+    cursor:pointer;
+    transition:background 0.2s ease, transform 0.2s ease;
+  }
+  #enterBtn:hover{ background:rgba(212,175,55,0.12); transform:translateY(-2px); }
 </style>
 </head>
 <body>
+
+<div id="enterOverlay">
+  <div class="eyebrow">— perde ancak sen istersen açılır —</div>
+  <button id="enterBtn">Sahneye Gir</button>
+</div>
 
 <div class="curtain" id="curtainLeft"></div>
 <div class="curtain" id="curtainRight"></div>
@@ -311,9 +339,107 @@
 </div>
 
 <script>
-/* Perde açılışı */
-window.addEventListener('load', ()=>{
-  setTimeout(()=>{ document.body.classList.add('open'); }, 400);
+/* ---------- Ses motoru (Web Audio ile sentezlenmiş sesler) ---------- */
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const actx = new AudioCtx();
+
+function noiseBuffer(duration){
+  const bufferSize = Math.floor(actx.sampleRate * duration);
+  const buffer = actx.createBuffer(1, bufferSize, actx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for(let i=0;i<bufferSize;i++){ data[i] = Math.random()*2 - 1; }
+  return buffer;
+}
+
+/* Perde açılma sesi: filtrelenmiş, alçalan bir "hışırtı" */
+function playCurtainSwish(){
+  const dur = 1.6;
+  const src = actx.createBufferSource();
+  src.buffer = noiseBuffer(dur);
+
+  const bandpass = actx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.Q.value = 0.9;
+  bandpass.frequency.setValueAtTime(2600, actx.currentTime);
+  bandpass.frequency.exponentialRampToValueAtTime(220, actx.currentTime + dur);
+
+  const gain = actx.createGain();
+  gain.gain.setValueAtTime(0.0001, actx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.55, actx.currentTime + 0.25);
+  gain.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+
+  src.connect(bandpass).connect(gain).connect(actx.destination);
+  src.start();
+  src.stop(actx.currentTime + dur);
+}
+
+/* Tek bir alkış vuruşu */
+function clapHit(time, volume){
+  const src = actx.createBufferSource();
+  src.buffer = noiseBuffer(0.06);
+
+  const bandpass = actx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.frequency.value = 1200 + Math.random()*2200;
+  bandpass.Q.value = 1.1;
+
+  const gain = actx.createGain();
+  gain.gain.setValueAtTime(0.0001, time);
+  gain.gain.exponentialRampToValueAtTime(volume, time + 0.006);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.05 + Math.random()*0.03);
+
+  src.connect(bandpass).connect(gain).connect(actx.destination);
+  src.start(time);
+  src.stop(time + 0.1);
+}
+
+/* Kalabalık alkışı: rastgele zamanlı çok sayıda vuruş */
+function playApplause(duration){
+  const now = actx.currentTime;
+  const hits = Math.floor(duration * 26);
+  for(let i=0;i<hits;i++){
+    const t = now + Math.random()*duration;
+    const envelope = Math.sin((Math.min(t-now,duration)/duration) * Math.PI); // ortada daha yoğun
+    clapHit(t, 0.18 + envelope*0.22);
+  }
+}
+
+/* Islık sesi: yükselip alçalan bir sinüs tonu */
+function playWhistle(){
+  const now = actx.currentTime;
+  const osc = actx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(900, now);
+  osc.frequency.exponentialRampToValueAtTime(2000, now + 0.35);
+  osc.frequency.exponentialRampToValueAtTime(1500, now + 0.75);
+
+  const gain = actx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.28, now + 0.08);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+
+  osc.connect(gain).connect(actx.destination);
+  osc.start(now);
+  osc.stop(now + 0.9);
+}
+
+function playClapAndWhistle(){
+  playApplause(1.6);
+  setTimeout(playWhistle, 120);
+}
+
+/* ---------- Giriş: perde ancak dokununca açılır ---------- */
+document.getElementById('enterBtn').addEventListener('click', async ()=>{
+  if(actx.state === 'suspended'){ await actx.resume(); }
+  document.getElementById('enterOverlay').classList.add('hide');
+
+  playCurtainSwish();
+  document.body.classList.add('open');
+
+  setTimeout(()=>{
+    playApplause(2.4);
+    revealCards();
+  }, 900);
 });
 
 /* Övgü kartlarını sırayla belir */
@@ -323,7 +449,6 @@ function revealCards(){
     setTimeout(()=> c.classList.add('in'), i*140);
   });
 }
-setTimeout(revealCards, 2600);
 
 /* Pul / sparkle efekti */
 const canvas = document.getElementById('sparkleCanvas');
@@ -388,6 +513,7 @@ loop();
 
 document.getElementById('curtainCallBtn').addEventListener('click', ()=>{
   burstConfetti(window.innerWidth/2, window.innerHeight*0.4, 100);
+  playClapAndWhistle();
 });
 </script>
 
